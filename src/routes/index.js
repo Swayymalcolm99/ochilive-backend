@@ -37,6 +37,8 @@ router.get('/profiles/:username/relationships/:type', optionalAuth, profileContr
 router.get('/profiles/:username/posts', optionalAuth, profileController.getPosts);
 router.get('/profiles/:username/reshares', optionalAuth, profileController.getReshares);
 router.patch('/profile/me', authenticate, profileController.updateProfile);
+router.get('/profile/me/welcome', authenticate, profileController.getWelcomeStatus);
+router.post('/profile/me/welcome-seen', authenticate, profileController.markWelcomeSeen);
 router.post('/profile/me/picture', authenticate, profilePictureUpload.single('picture'), profileController.updateProfilePicture);
 router.post('/profile/me/comedy-onboarding', authenticate, profileController.completeComedyOnboarding);
 router.post('/profiles/:username/follow', authenticate, profileController.followProfile);

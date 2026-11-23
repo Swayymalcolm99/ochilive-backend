@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Video = require('../models/Video');
 const Reshare = require('../models/Reshare');
-const { findByUsername, findManyByIds, searchUsers, updateById, updateRelationships, usernameExists } = require('../services/userStore');
+const { findById, findByUsername, findManyByIds, searchUsers, updateById, updateRelationships, usernameExists } = require('../services/userStore');
 const { listVideosByCreator } = require('../services/videoStore');
 const { getUsernameValidation, normalizeUsername } = require('../utils/usernamePolicy');
 const { createNotification } = require('../services/notificationStore');
@@ -10,6 +10,18 @@ const { getComedianAccess } = require('../config/comedianLevels');
 const { summarizeRatings, upsertRating } = require('../services/ratingStore');
 
 const isMongoReady = () => mongoose.connection.readyState === 1 && typeof Video !== 'undefined';
+
+const getWelcomeStatus = async (req, res) => {
+  const user = await findById(req.user.id);
+  if (!user) return res.status(404).json({ message: 'Account not found.' });
+  return res.json({ seen: Boolean(user.welcomeSeenAt) });
+};
+
+const markWelcomeSeen = async (req, res) => {
+  const user = await updateById(req.user.id, { welcomeSeenAt: new Date() });
+  if (!user) return res.status(404).json({ message: 'Account not found.' });
+  return res.json({ seen: true });
+};
 
 const publicUser = (user) => ({
   id: user.id,
@@ -339,6 +351,8 @@ const getReshares = async (req, res) => {
 };
 
 module.exports = {
+  getWelcomeStatus,
+  markWelcomeSeen,
   getProfile,
   getProfileRelationships,
   updateProfile,

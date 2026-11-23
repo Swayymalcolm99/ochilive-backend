@@ -31,6 +31,12 @@ const userSchema = new mongoose.Schema({
   watchedVideos: { type: [String], default: [] },
   completedVideoIds: { type: [String], default: [] },
   lastViewedVideoId: { type: String, default: '' },
+  welcomeSeenAt: { type: Date, default: null },
+  payoutCurrency: { type: String, enum: ['USD', 'NGN'], default: null },
+  payoutBankName: { type: String, default: '' },
+  payoutAccountName: { type: String, default: '' },
+  payoutAccountLast4: { type: String, default: '' },
+  payoutRecipientCode: { type: String, default: '', select: false },
 }, { timestamps: true });
 
 module.exports = mongoose.model('User', userSchema);

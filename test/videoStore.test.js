@@ -11,11 +11,13 @@ const {
 const videoActionsController = require('../src/controllers/videoActionsController');
 const { getVideoById, getVideoFeed } = require('../src/controllers/videoController');
 const profileController = require('../src/controllers/profileController');
-const { createUser, findById } = require('../src/services/userStore');
+const { createUser, findById, findPayoutDetailsById } = require('../src/services/userStore');
 const optionalAuth = require('../src/middleware/optionalAuthGuard');
 const { loginUser } = require('../src/controllers/authController');
 const roomController = require('../src/controllers/roomController');
-const { clearRoomStore } = require('../src/services/roomStore');
+const { clearRoomStore, createRoomPost, listRoomPosts, toggleRoomLike } = require('../src/services/roomStore');
+const { getRoomContestData, clearRoomContestStore } = require('../src/services/roomContestStore');
+const { calculatePrizeAmount, savePayoutRecipient, refreshPrizeTransfer } = require('../src/services/roomPayoutStore');
 
 const makeResponse = () => ({
   statusCode: 200,
@@ -64,6 +66,271 @@ test('rooms enforce jokes media rules and support likes and comments', async () 
   assert.equal(feed.body.posts.length, 1);
   assert.equal(feed.body.posts[0].likes, 1);
   clearRoomStore();
+});
+
+test('weekly Rooms contest archives posts and records the most-liked cross-room winner', async () => {
+  clearRoomStore();
+  clearRoomContestStore();
+  const postPayload = (roomKey, creatorId, creatorName) => ({
+    roomKey,
+    creatorId,
+    creatorName,
+    creatorUsername: creatorId,
+    creatorProfilePictureUrl: '',
+    text: `${creatorName} post`,
+    mediaType: 'text',
+  });
+  const darkPost = await createRoomPost(postPayload('dark-humor', 'contest-user-1', 'Dark Winner'));
+  const jokePost = await createRoomPost(postPayload('jokes', 'contest-user-2', 'Jokes Winner'));
+  await createRoomPost(postPayload('jokes', 'contest-user-3', 'Another Creator'));
+  await toggleRoomLike(darkPost.id, 'viewer-1');
+  await toggleRoomLike(jokePost.id, 'viewer-1');
+  await toggleRoomLike(jokePost.id, 'viewer-2');
+
+  const current = await getRoomContestData();
+  assert.equal(current.contest.status, 'active');
+  assert.equal(current.contest.prizeAmount, 7);
+  assert.equal(current.contest.prizeCurrency, 'USD');
+  assert.equal(current.top.length, 3);
+  assert.equal(current.top[0].id, jokePost.id);
+
+  const nextWeek = await getRoomContestData(new Date(Date.now() + 8 * 24 * 60 * 60 * 1000));
+  const completed = nextWeek.history.find((round) => round.startAt === current.contest.startAt);
+  assert.equal(completed.status, 'complete');
+  assert.equal(completed.winner.postId, jokePost.id);
+  assert.equal(completed.winner.likes, 2);
+  assert.equal(completed.payoutStatus, 'pending');
+
+  clearRoomStore();
+  clearRoomContestStore();
+});
+
+test('weekly contest likes close at the end of the round while comments remain available', async () => {
+  clearRoomStore();
+  clearRoomContestStore();
+  const now = new Date();
+  const start = new Date(now);
+  start.setUTCDate(now.getUTCDate() - now.getUTCDay());
+  start.setUTCHours(0, 0, 0, 0);
+  const previousRoundPost = await createRoomPost({
+    roomKey: 'dark-humor',
+    creatorId: 'old-round-user',
+    creatorName: 'Old Round Creator',
+    text: 'Archived entry',
+    mediaType: 'text',
+    createdAt: new Date(start.getTime() - 1000),
+  });
+  const likeResponse = makeResponse();
+  await roomController.likePost({ params: { postId: previousRoundPost.id }, user: { id: 'late-voter' } }, likeResponse);
+  assert.equal(likeResponse.statusCode, 409);
+
+  const commentResponse = makeResponse();
+  await roomController.commentPost({
+    params: { postId: previousRoundPost.id },
+    body: { text: 'Still a good post.' },
+    user: { id: 'commenter', name: 'Commenter' },
+  }, commentResponse);
+  assert.equal(commentResponse.statusCode, 200);
+  assert.equal(commentResponse.body.post.comments.length, 1);
+  clearRoomStore();
+  clearRoomContestStore();
+});
+
+test('room history keeps older posts and feed ad endpoint returns configured video creative', async () => {
+  clearRoomStore();
+  for (let index = 0; index < 105; index += 1) {
+    await createRoomPost({
+      roomKey: 'dark-humor',
+      creatorId: `archive-user-${index}`,
+      creatorName: `Creator ${index}`,
+      text: `Archived post ${index}`,
+      mediaType: 'text',
+    });
+  }
+  assert.equal((await listRoomPosts('dark-humor')).length, 105);
+
+  const previousUrl = process.env.OCHI_FEED_AD_VIDEO_URL;
+  process.env.OCHI_FEED_AD_VIDEO_URL = 'https://ads.example.test/ochi.mp4';
+  const response = makeResponse();
+  roomController.getFeedAd({}, response);
+  assert.equal(response.body.ad.mediaUrl, 'https://ads.example.test/ochi.mp4');
+  if (previousUrl === undefined) delete process.env.OCHI_FEED_AD_VIDEO_URL;
+  else process.env.OCHI_FEED_AD_VIDEO_URL = previousUrl;
+  clearRoomStore();
+});
+
+test('prize transfer amounts respect the chosen currency and configured conversion rate', () => {
+  const previousRate = process.env.USD_TO_NGN_RATE;
+  assert.equal(calculatePrizeAmount('USD'), 700);
+  process.env.USD_TO_NGN_RATE = '1500';
+  assert.equal(calculatePrizeAmount('NGN'), 1050000);
+  process.env.USD_TO_NGN_RATE = '';
+  assert.throws(() => calculatePrizeAmount('NGN'), /USD_TO_NGN_RATE/);
+  if (previousRate === undefined) delete process.env.USD_TO_NGN_RATE;
+  else process.env.USD_TO_NGN_RATE = previousRate;
+});
+
+test('payout setup stores only a Paystack recipient token and masked account label', async () => {
+  const suffix = Date.now().toString();
+  const user = {
+    id: `payout-${suffix}`,
+    name: 'Payout Tester',
+    email: `payout-${suffix}@example.com`,
+    username: `payout_${suffix}`,
+    password: 'private',
+    followingIds: [],
+    followerIds: [],
+  };
+  await createUser(user);
+  const previousFetch = global.fetch;
+  const previousSecret = process.env.PAYSTACK_SECRET_KEY;
+  const previousRate = process.env.USD_TO_NGN_RATE;
+  process.env.PAYSTACK_SECRET_KEY = 'test-secret';
+  process.env.USD_TO_NGN_RATE = '1500';
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push({ url, options });
+    const data = String(url).endsWith('/bank?currency=NGN&perPage=100')
+      ? [{ name: 'Test Bank', code: '001' }]
+      : String(url).endsWith('/transferrecipient')
+        ? { recipient_code: 'RCP_test', details: { account_name: 'Payout Tester', bank_name: 'Test Bank' } }
+        : {};
+    return { ok: true, status: 200, json: async () => ({ status: true, data }) };
+  };
+  try {
+    const payout = await savePayoutRecipient({
+      userId: user.id,
+      currency: 'NGN',
+      bankCode: '001',
+      bankName: 'Test Bank',
+      accountNumber: '1234567890',
+      name: 'Payout Tester',
+    });
+    const stored = await findPayoutDetailsById(user.id);
+    const safeStored = await findById(user.id);
+    assert.equal(payout.configured, true);
+    assert.equal(payout.accountLast4, '7890');
+    assert.equal(stored.payoutRecipientCode, 'RCP_test');
+    assert.equal(stored.payoutAccountLast4, '7890');
+    assert.equal(stored.payoutAccountNumber, undefined);
+    assert.equal(safeStored.payoutRecipientCode, undefined);
+    assert.equal(safeStored.payoutCurrency, undefined);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].options.method, 'POST');
+  } finally {
+    global.fetch = previousFetch;
+    if (previousSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = previousSecret;
+    if (previousRate === undefined) delete process.env.USD_TO_NGN_RATE;
+    else process.env.USD_TO_NGN_RATE = previousRate;
+  }
+});
+
+test('completed prize is transferred to the winner in their selected supported currency', async () => {
+  clearRoomStore();
+  clearRoomContestStore();
+  const suffix = Date.now().toString();
+  const user = {
+    id: `transfer-${suffix}`,
+    name: 'Transfer Winner',
+    email: `transfer-${suffix}@example.com`,
+    username: `transfer_${suffix}`,
+    password: 'private',
+    followingIds: [],
+    followerIds: [],
+  };
+  await createUser(user);
+  const previousFetch = global.fetch;
+  const previousSecret = process.env.PAYSTACK_SECRET_KEY;
+  process.env.PAYSTACK_SECRET_KEY = 'test-secret';
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push({ url: String(url), options });
+    const data = String(url).endsWith('/bank?currency=USD&perPage=100')
+      ? [{ name: 'Test USD Bank', code: 'usd001' }]
+      : String(url).endsWith('/transferrecipient')
+        ? { recipient_code: 'RCP_winner', details: { account_name: 'Transfer Winner', bank_name: 'Test USD Bank' } }
+        : String(url).endsWith('/transfer')
+          ? { status: 'success', reference: 'test-reference' }
+          : {};
+    return { ok: true, status: 200, json: async () => ({ status: true, data }) };
+  };
+  try {
+    await savePayoutRecipient({
+      userId: user.id,
+      currency: 'USD',
+      bankCode: 'usd001',
+      bankName: 'Test USD Bank',
+      accountNumber: '1234567890',
+      name: user.name,
+    });
+    await createRoomPost({
+      roomKey: 'dark-humor',
+      creatorId: user.id,
+      creatorName: user.name,
+      creatorUsername: user.username,
+      text: 'Winning entry',
+      mediaType: 'text',
+      createdAt: new Date(),
+    });
+    const currentRound = await getRoomContestData();
+    const nextWeek = await getRoomContestData(new Date(Date.now() + 8 * 24 * 60 * 60 * 1000));
+    const completed = nextWeek.history.find((round) => round.startAt === currentRound.contest.startAt);
+    const transfer = requests.find(({ url }) => url.endsWith('/transfer'));
+    assert.ok(transfer);
+    assert.equal(JSON.parse(transfer.options.body).amount, 700);
+    assert.equal(JSON.parse(transfer.options.body).currency, 'USD');
+    assert.equal(completed.payoutStatus, 'paid');
+  } finally {
+    global.fetch = previousFetch;
+    if (previousSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = previousSecret;
+    clearRoomStore();
+    clearRoomContestStore();
+  }
+});
+
+test('Paystack prize transfers remain processing until provider verification', async () => {
+  const previousFetch = global.fetch;
+  const previousSecret = process.env.PAYSTACK_SECRET_KEY;
+  process.env.PAYSTACK_SECRET_KEY = 'test-secret';
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ status: true, data: { status: 'success' } }) });
+  try {
+    const round = { id: 'round-verify-test', payoutStatus: 'processing', payoutReference: 'reference-verify-test' };
+    const verified = await refreshPrizeTransfer(round);
+    assert.equal(verified.payoutStatus, 'paid');
+    assert.match(verified.payoutMessage, /confirmed/);
+  } finally {
+    global.fetch = previousFetch;
+    if (previousSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = previousSecret;
+  }
+});
+
+test('first-visit welcome status is stored on the account', async () => {
+  const suffix = Date.now().toString();
+  const user = {
+    id: `welcome-${suffix}`,
+    name: 'Welcome Tester',
+    email: `welcome-${suffix}@example.com`,
+    username: `welcome_${suffix}`,
+    password: 'private',
+    followingIds: [],
+    followerIds: [],
+  };
+  await createUser(user);
+  const initial = makeResponse();
+  await profileController.getWelcomeStatus({ user }, initial);
+  assert.equal(initial.body.seen, false);
+
+  const saved = makeResponse();
+  await profileController.markWelcomeSeen({ user }, saved);
+  assert.equal(saved.body.seen, true);
+
+  const refreshed = makeResponse();
+  await profileController.getWelcomeStatus({ user }, refreshed);
+  assert.equal(refreshed.body.seen, true);
+  assert.ok((await findById(user.id)).welcomeSeenAt);
 });
 
 test('video owners can delete posts and other users are forbidden', async () => {

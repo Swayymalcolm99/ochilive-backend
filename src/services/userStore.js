@@ -51,12 +51,36 @@ const countUsersByEmail = async (email) => (await findUsersByEmail(email)).lengt
 
 const findById = async (id) => {
   if (!id) return null;
-  if (shouldUseMemoryStore()) return memoryUsers.find((user) => user.id === id) || null;
+  const omitPayoutDetails = (user) => {
+    if (!user) return null;
+    const {
+      payoutRecipientCode,
+      payoutCurrency,
+      payoutBankName,
+      payoutAccountName,
+      payoutAccountLast4,
+      ...safeUser
+    } = user;
+    return safeUser;
+  };
+  if (shouldUseMemoryStore()) return omitPayoutDetails(memoryUsers.find((user) => user.id === id));
   try {
-    return await User.findOne({ id }).lean();
+    return omitPayoutDetails(await User.findOne({ id }).lean());
   } catch (error) {
     if (isMongoRequired()) throw error;
     console.warn('MongoDB unavailable for findById, falling back to memory store:', error.message);
+    return omitPayoutDetails(memoryUsers.find((user) => user.id === id));
+  }
+};
+
+const findPayoutDetailsById = async (id) => {
+  if (!id) return null;
+  if (shouldUseMemoryStore()) return memoryUsers.find((user) => user.id === id) || null;
+  try {
+    return await User.findOne({ id }).select('+payoutRecipientCode payoutCurrency payoutBankName payoutAccountName payoutAccountLast4 id').lean();
+  } catch (error) {
+    if (isMongoRequired()) throw error;
+    console.warn('MongoDB unavailable for findPayoutDetailsById, falling back to memory store:', error.message);
     return memoryUsers.find((user) => user.id === id) || null;
   }
 };
@@ -261,6 +285,7 @@ module.exports = {
   findUsersByEmail,
   countUsersByEmail,
   findById,
+  findPayoutDetailsById,
   findManyByIds,
   findByUsername,
   searchUsers,

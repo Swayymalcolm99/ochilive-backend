@@ -1,38 +1,71 @@
-const { listRoomPosts, createRoomPost, toggleRoomLike, addRoomComment, getTopRoomPosts, getRoomAds, findRoomPost } = require('../services/roomStore');
+const { listRoomPosts, createRoomPost, toggleRoomLike, addRoomComment, getRoomAds, getFeedVideoAd, findRoomPost } = require('../services/roomStore');
+const { getRoomContestData } = require('../services/roomContestStore');
+const {
+  listPayoutBanks, getPayoutProfile, savePayoutRecipient,
+  processPendingWinnerPayouts, getPayoutServiceError,
+} = require('../services/roomPayoutStore');
 
 const validRooms = ['dark-humor', 'jokes'];
-const contestStart = () => {
-  const now = new Date();
-  const day = now.getUTCDay();
-  const start = new Date(now);
-  start.setUTCDate(now.getUTCDate() - day);
-  start.setUTCHours(0, 0, 0, 0);
-  return start;
-};
-
-const contestStatus = () => {
-  const now = new Date();
-  const start = contestStart();
-  const end = new Date(start);
-  end.setUTCDate(start.getUTCDate() + 7);
-  return { start: start.toISOString(), end: end.toISOString(), remainingSeconds: Math.max(0, Math.floor((end.getTime() - now.getTime()) / 1000)), prize: 7, timezone: 'UTC' };
-};
 
 const getRooms = async (req, res) => {
-  const top = await getTopRoomPosts('dark-humor');
+  const contestData = await getRoomContestData();
   res.json({ rooms: [
     { key: 'dark-humor', label: 'Dark Humor', active: true, mediaTypes: ['text', 'photo', 'video'], avatar: '/room-assets/dark-humor.jpeg' },
     { key: 'jokes', label: 'Jokes', active: true, mediaTypes: ['text', 'photo'], avatar: '/room-assets/jokes.jpeg' },
     { key: 'open-mic', label: 'Open Mic', active: false },
     { key: 'story-battle', label: 'Story Battle', active: false },
-  ], contest: contestStatus(), top: top.slice(0, 20), ads: getRoomAds() });
+  ], contest: { ...contestData.contest, prize: contestData.contest.prizeAmount, timezone: 'UTC' },
+  history: contestData.history, top: contestData.top, ads: getRoomAds(), feedVideoAd: getFeedVideoAd() });
 };
 
 const getRoomPosts = async (req, res) => {
   const roomKey = String(req.params.roomKey);
   if (!validRooms.includes(roomKey)) return res.status(404).json({ message: 'Room not found.' });
-  const posts = await listRoomPosts(roomKey);
-  res.json({ roomKey, posts, ads: getRoomAds(), top: (await getTopRoomPosts(roomKey)).slice(0, 20), contest: contestStatus() });
+  const [posts, contestData] = await Promise.all([listRoomPosts(roomKey), getRoomContestData()]);
+  res.json({ roomKey, posts, ads: getRoomAds(), top: contestData.top, contest: contestData.contest, history: contestData.history });
+};
+
+const getFeedAd = (req, res) => res.json({ ad: getFeedVideoAd() });
+
+const getPayoutBanks = async (req, res) => {
+  try {
+    const banks = await listPayoutBanks(req.query.currency);
+    return res.json({ banks });
+  } catch (error) {
+    const failure = getPayoutServiceError(error);
+    return res.status(failure.status).json({ message: failure.message });
+  }
+};
+
+const getPayoutSettings = async (req, res) => {
+  const payout = await getPayoutProfile(req.user.id);
+  return res.json({
+    payout: payout ? {
+      currency: payout.currency,
+      bankName: payout.bankName,
+      accountName: payout.accountName,
+      accountLast4: payout.accountLast4,
+      configured: payout.configured,
+    } : { currency: '', bankName: '', accountName: '', accountLast4: '', configured: false },
+  });
+};
+
+const savePayoutSettings = async (req, res) => {
+  try {
+    const payout = await savePayoutRecipient({
+      userId: req.user.id,
+      name: req.body.name,
+      accountNumber: req.body.accountNumber,
+      bankCode: req.body.bankCode,
+      bankName: req.body.bankName,
+      currency: req.body.currency,
+    });
+    const transfers = await processPendingWinnerPayouts(req.user.id);
+    return res.json({ payout, transfers });
+  } catch (error) {
+    const failure = getPayoutServiceError(error);
+    return res.status(failure.status).json({ message: failure.message });
+  }
 };
 
 const createPost = async (req, res) => {
@@ -52,6 +85,13 @@ const createPost = async (req, res) => {
 };
 
 const likePost = async (req, res) => {
+  const existing = await findRoomPost(req.params.postId);
+  if (!existing) return res.status(404).json({ message: 'Post not found.' });
+  const { contest } = await getRoomContestData();
+  const createdAt = new Date(existing.createdAt);
+  if (createdAt < new Date(contest.startAt) || createdAt >= new Date(contest.endAt)) {
+    return res.status(409).json({ message: 'Voting for this weekly contest has closed. The post remains available to view and comment on.' });
+  }
   const post = await toggleRoomLike(req.params.postId, req.user.id);
   if (!post) return res.status(404).json({ message: 'Post not found.' });
   res.json({ post, liked: post.likedBy.includes(req.user.id) });
@@ -67,4 +107,7 @@ const commentPost = async (req, res) => {
   res.json({ post });
 };
 
-module.exports = { getRooms, getRoomPosts, createPost, likePost, commentPost };
+module.exports = {
+  getRooms, getRoomPosts, getFeedAd, getPayoutBanks, getPayoutSettings, savePayoutSettings,
+  createPost, likePost, commentPost,
+};
