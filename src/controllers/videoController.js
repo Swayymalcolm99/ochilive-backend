@@ -49,6 +49,7 @@ const getForYouVideos = async (viewer, before) => {
   const followingIds = Array.isArray(viewer?.followingIds) ? viewer.followingIds.map(String) : [];
   const watchedVideos = Array.isArray(viewer?.watchedVideos) ? viewer.watchedVideos.map(String) : [];
   const viewerId = String(viewer?.id || '');
+  if (viewerId && !followingIds.includes(viewerId)) followingIds.push(viewerId);
   if (!isMongoReady()) {
     const videos = await listPublishedVideos();
     const visible = videos
@@ -149,6 +150,7 @@ const getTrendingVideos = async (viewer) => {
     const videos = await listPublishedVideos();
     const followingIds = Array.isArray(viewer?.followingIds) ? viewer.followingIds.map(String) : [];
     const viewerId = String(viewer?.id || '');
+    if (viewerId && !followingIds.includes(viewerId)) followingIds.push(viewerId);
     const payload = videos
       .filter((video) => video.visibility === 'public' || (video.visibility === 'followers' && followingIds.includes(String(video.creatorId))) || (video.visibility === 'private' && String(video.creatorId) === viewerId))
       .sort((left, right) => (Number(right.likes || 0) + Number(right.views || 0)) - (Number(left.likes || 0) + Number(left.views || 0)))
@@ -159,6 +161,7 @@ const getTrendingVideos = async (viewer) => {
 
   const followingIds = Array.isArray(viewer?.followingIds) ? viewer.followingIds.map(String) : [];
   const viewerId = String(viewer?.id || '');
+  if (viewerId && !followingIds.includes(viewerId)) followingIds.push(viewerId);
   const videos = await Video.find({ status: 'published', $or: [{ visibility: 'public' }, { visibility: 'followers', creatorId: { $in: followingIds } }, { visibility: 'private', creatorId: viewerId }] })
     .sort({ likes: -1, views: -1, createdAt: -1 })
     .lean()
@@ -251,7 +254,7 @@ const getVideoById = async (req, res) => {
     const followingIds = Array.isArray(req.user?.followingIds) ? req.user.followingIds.map(String) : [];
     const creatorId = String(video.creatorId || '');
     const canView = video.visibility === 'public'
-      || (video.visibility === 'followers' && followingIds.includes(creatorId))
+      || (video.visibility === 'followers' && (creatorId === viewerId || followingIds.includes(creatorId)))
       || (video.visibility === 'private' && creatorId === viewerId);
     if (!canView) return res.status(404).json({ message: 'Video not found.' });
 

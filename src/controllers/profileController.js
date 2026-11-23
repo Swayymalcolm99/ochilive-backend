@@ -324,6 +324,7 @@ const getReshares = async (req, res) => {
   if (!isMongoReady()) return res.json([]);
   const viewerId = String(req.user?.id || '');
   const followingIds = Array.isArray(req.user?.followingIds) ? req.user.followingIds.map(String) : [];
+  if (viewerId === String(user.id) && !followingIds.includes(viewerId)) followingIds.push(viewerId);
   const reshares = await Reshare.find({ userId: user.id }).sort({ createdAt: -1 }).lean();
   const postIds = reshares.map((item) => item.postId).filter((id) => mongoose.Types.ObjectId.isValid(id));
   const posts = await Video.find({ _id: { $in: postIds }, status: 'published' }).lean();

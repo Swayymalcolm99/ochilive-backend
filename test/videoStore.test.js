@@ -571,6 +571,40 @@ test('video detail endpoint respects follower and private visibility', async () 
   clearVideoStore();
 });
 
+test('For You and video details include a creator’s own followers-only posts without exposing them to strangers', async () => {
+  clearVideoStore();
+  const creatorId = `visibility-owner-${Date.now()}`;
+  const followerPost = await createVideo({
+    creatorId,
+    title: 'Owner followers post',
+    mediaUrl: 'https://example.com/owner-followers.mp4',
+    visibility: 'followers',
+  });
+  const otherFollowersPost = await createVideo({
+    creatorId: `${creatorId}-other`,
+    title: 'Another creator followers post',
+    mediaUrl: 'https://example.com/other-followers.mp4',
+    visibility: 'followers',
+  });
+
+  const feedResponse = makeResponse();
+  await getVideoFeed({
+    query: { mode: 'for_you' },
+    user: { id: creatorId, followingIds: [] },
+  }, feedResponse);
+  assert.ok(feedResponse.body.some((video) => video.id === followerPost.id));
+  assert.ok(!feedResponse.body.some((video) => video.id === otherFollowersPost.id));
+
+  const ownerResponse = makeResponse();
+  await getVideoById({ params: { id: followerPost.id }, user: { id: creatorId, followingIds: [] } }, ownerResponse);
+  assert.equal(ownerResponse.statusCode, 200);
+
+  const strangerResponse = makeResponse();
+  await getVideoById({ params: { id: followerPost.id }, user: { id: `${creatorId}-stranger`, followingIds: [] } }, strangerResponse);
+  assert.equal(strangerResponse.statusCode, 404);
+  clearVideoStore();
+});
+
 test('anonymous visitors can view public video details without receiving private identity fields', async () => {
   clearVideoStore();
   const video = await createVideo({
