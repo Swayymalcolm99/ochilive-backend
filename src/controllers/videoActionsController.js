@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Video = require('../models/Video');
 const Reshare = require('../models/Reshare');
 const { toggleSavedVideo, getSavedVideoIds } = require('../services/savedStore');
-const { findVideoById: findMemoryVideoById, deleteVideoById: deleteMemoryVideoById, updateLikeState, addCommentToVideo } = require('../services/videoStore');
+const { findVideoById: findMemoryVideoById, deleteVideoById: deleteMemoryVideoById, updateLikeState, addCommentToVideo, updateVideoCaption } = require('../services/videoStore');
 const { createNotification } = require('../services/notificationStore');
 const { recordVideoWatch: persistVideoWatch } = require('../services/userStore');
 
@@ -129,6 +129,35 @@ const deleteVideoPost = async (req, res) => {
   } catch (error) {
     console.error('deleteVideoPost error:', error.message);
     return res.status(500).json({ message: 'Unable to delete this post.' });
+  }
+};
+
+const updateVideoPost = async (req, res) => {
+  try {
+    const videoId = String(req.params.id || '');
+    let video;
+    if (isMongoReady()) {
+      if (!mongoose.Types.ObjectId.isValid(videoId)) return res.status(404).json({ message: 'Post not found.' });
+      video = await Video.findById(videoId).lean();
+    } else {
+      video = await findMemoryVideoById(videoId);
+    }
+    if (!video) return res.status(404).json({ message: 'Post not found.' });
+    if (String(video.creatorId || '') !== String(req.user.id || '')) {
+      return res.status(403).json({ message: 'You can only edit posts you created.' });
+    }
+    const caption = String(req.body.caption ?? req.body.description ?? '').trim();
+    if (caption.length > 500) return res.status(400).json({ message: 'Caption must be 500 characters or fewer.' });
+
+    if (isMongoReady()) {
+      video = await Video.findByIdAndUpdate(videoId, { $set: { description: caption, title: caption || 'New clip' } }, { new: true }).lean();
+    } else {
+      video = await updateVideoCaption(videoId, caption);
+    }
+    return res.json({ updated: true, post: formatVideo(video), message: 'Caption updated.' });
+  } catch (error) {
+    console.error('updateVideoPost error:', error.message);
+    return res.status(500).json({ message: 'Unable to update this post.' });
   }
 };
 
@@ -303,6 +332,7 @@ module.exports = {
   incrementViews,
   recordVideoWatch,
   deleteVideoPost,
+  updateVideoPost,
   likeVideo,
   commentOnVideo,
   reshareVideo,

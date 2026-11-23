@@ -5,6 +5,7 @@ const optionalAuth = require('../middleware/optionalAuthGuard');
 const dashboardRoutes = require('./dashboardRoutes');
 const videoRoutes = require('./videoRoutes');
 const messageRoutes = require('./messageRoutes');
+const roomRoutes = require('./roomRoutes');
 const profileController = require('../controllers/profileController');
 const profilePictureUpload = require('multer')({ dest: require('path').join(__dirname, '../uploads') });
 const router = express.Router();
@@ -29,6 +30,7 @@ router.get('/profile', authenticate, (req, res) => {
 router.use('/dashboard', dashboardRoutes);
 router.use('/videos', videoRoutes);
 router.use('/messages', messageRoutes);
+router.use('/rooms', roomRoutes);
 router.get('/search/profiles', authenticate, profileController.searchProfiles);
 router.get('/profiles/:username', optionalAuth, profileController.getProfile);
 router.get('/profiles/:username/relationships/:type', optionalAuth, profileController.getProfileRelationships);

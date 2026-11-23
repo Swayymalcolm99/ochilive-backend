@@ -92,6 +92,14 @@ const addCommentToVideo = async (videoId, commentEntry) => {
   return normalizeVideo(video);
 };
 
+const updateVideoCaption = async (videoId, caption) => {
+  const video = memoryVideos.find((entry) => String(entry.id) === String(videoId));
+  if (!video) return null;
+  video.description = String(caption || '').trim();
+  video.title = video.description || 'New clip';
+  return normalizeVideo(video);
+};
+
 const clearVideoStore = () => {
   memoryVideos.length = 0;
 };
@@ -106,5 +114,6 @@ module.exports = {
   countVideosByCreator,
   updateLikeState,
   addCommentToVideo,
+  updateVideoCaption,
   clearVideoStore,
 };

@@ -37,6 +37,7 @@ const enrichFeedVideos = async (videos, viewer) => Promise.all(videos.map(async 
   return {
     ...safeVideo,
     creatorUsername: creator?.username || video.creatorUsername || '',
+    creatorProfilePictureUrl: creator?.profilePictureUrl || '',
     isFollowing: followingIds.includes(String(video.creatorId)),
     liked: Boolean(viewerId && likedBy.includes(viewerId)),
     watched: watchedVideos.includes(videoId),
@@ -268,6 +269,7 @@ const getVideoById = async (req, res) => {
     return res.json({
       ...safePayload,
       creatorUsername: creator?.username || video.creatorUsername || '',
+      creatorProfilePictureUrl: creator?.profilePictureUrl || '',
       isFollowing: followingIds.includes(creatorId),
       liked: Array.isArray(video.likedBy) && video.likedBy.map(String).includes(viewerId),
     });

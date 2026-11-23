@@ -14,6 +14,8 @@ const profileController = require('../src/controllers/profileController');
 const { createUser, findById } = require('../src/services/userStore');
 const optionalAuth = require('../src/middleware/optionalAuthGuard');
 const { loginUser } = require('../src/controllers/authController');
+const roomController = require('../src/controllers/roomController');
+const { clearRoomStore } = require('../src/services/roomStore');
 
 const makeResponse = () => ({
   statusCode: 200,
@@ -26,6 +28,42 @@ const makeResponse = () => ({
     this.body = body;
     return this;
   },
+});
+
+test('rooms enforce jokes media rules and support likes and comments', async () => {
+  clearRoomStore();
+  const user = { id: 'room-user', name: 'Room Creator', username: 'room_creator', profilePictureUrl: '' };
+
+  const rejected = makeResponse();
+  await roomController.createPost({
+    params: { roomKey: 'jokes' },
+    body: { text: 'A video joke', mediaType: 'video', mediaUrl: 'https://example.com/joke.mp4' },
+    user,
+  }, rejected);
+  assert.equal(rejected.statusCode, 400);
+
+  const created = makeResponse();
+  await roomController.createPost({
+    params: { roomKey: 'jokes' },
+    body: { text: 'A short joke', mediaType: 'text' },
+    user,
+  }, created);
+  assert.equal(created.statusCode, 201);
+  const postId = created.body.post.id;
+
+  const liked = makeResponse();
+  await roomController.likePost({ params: { postId }, user }, liked);
+  assert.equal(liked.body.post.likes, 1);
+
+  const commented = makeResponse();
+  await roomController.commentPost({ params: { postId }, body: { text: 'This is funny.' }, user }, commented);
+  assert.equal(commented.body.post.comments.length, 1);
+
+  const feed = makeResponse();
+  await roomController.getRoomPosts({ params: { roomKey: 'jokes' } }, feed);
+  assert.equal(feed.body.posts.length, 1);
+  assert.equal(feed.body.posts[0].likes, 1);
+  clearRoomStore();
 });
 
 test('video owners can delete posts and other users are forbidden', async () => {
